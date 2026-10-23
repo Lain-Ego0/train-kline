@@ -18,9 +18,11 @@ const QUICK_TAGS = [
 ];
 
 const DEFAULT_TAG = "Train/mean_reward";
+const API_KEY = "train-kline.api";
 const BUCKET_PRESETS = [1, 5, 20, 100, 500];
 
 const state = {
+  apiBase: "",
   runs: [],
   path: null,
   meta: null,
@@ -46,6 +48,10 @@ const state = {
 let chart = null;
 
 /* ---------- 工具函数 ---------- */
+
+function api(path) {
+  return `${state.apiBase}${path}`;
+}
 
 async function getJSON(url) {
   const response = await fetch(url, { cache: "no-store" });
@@ -138,10 +144,22 @@ async function boot() {
   chart = new KlineChart($("#chart"), $("#chart-tooltip"));
   chart.onHover = onHover;
   bindControls();
+  bindConnect();
   startClock();
   setInterval(refreshRunList, 30000);
+  const base = await resolveApiBase();
+  if (base === null) {
+    showConnect();
+    return;
+  }
+  await startApp(base);
+}
+
+async function startApp(base) {
+  state.apiBase = base;
+  hideConnect();
   try {
-    const payload = await getJSON("/api/runs");
+    const payload = await getJSON(api("/api/runs"));
     state.runs = payload.runs || [];
     const tbLink = $("#tb-link");
     if (payload.tensorboard_url) {
@@ -155,7 +173,106 @@ async function boot() {
     await selectRun(initial);
   } catch (error) {
     setError(error.message);
+    showConnect(error.message);
   }
+}
+
+/* ---------- 本地服务连接 ---------- */
+
+function normalizeBase(value) {
+  let base = String(value || "").trim();
+  if (!base) return "";
+  if (!/^https?:\/\//i.test(base)) base = `http://${base}`;
+  return base.replace(/\/+$/, "");
+}
+
+async function healthy(base) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch(`${base}/api/health`, { cache: "no-store", signal: controller.signal });
+    if (!response.ok) return false;
+    const payload = await response.json();
+    return payload.ok === true;
+  } catch (error) {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveApiBase() {
+  // 本地服务直接托管页面时走同源；站点版必须由用户点击后再连接，
+  // 因为浏览器访问本地网络需要一次用户手势才能弹出授权。
+  if (document.querySelector('meta[name="train-kline-agent"]') && await healthy("")) return "";
+  return null;
+}
+
+function showConnect(message = "") {
+  const overlay = $("#connect-overlay");
+  if (!overlay) return;
+  document.body.classList.add("connecting");
+  overlay.hidden = false;
+  const error = $("#connect-error");
+  if (message) {
+    error.textContent = message;
+    error.hidden = false;
+  }
+  const saved = new URLSearchParams(location.search).get("api") || localStorage.getItem(API_KEY) || "";
+  if (saved) {
+    try {
+      const parsed = new URL(saved);
+      $("#connect-host").value = parsed.hostname;
+      $("#connect-port").value = parsed.port || "8791";
+    } catch (error) {
+      /* 忽略损坏的缓存 */
+    }
+  }
+  $("#connect-port").focus();
+}
+
+function hideConnect() {
+  const overlay = $("#connect-overlay");
+  if (overlay) overlay.hidden = true;
+  document.body.classList.remove("connecting");
+}
+
+function bindConnect() {
+  const button = $("#connect-btn");
+  if (!button) return;
+  button.addEventListener("click", connectFromForm);
+  for (const field of [$("#connect-host"), $("#connect-port")]) {
+    field.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") connectFromForm();
+    });
+  }
+}
+
+async function connectFromForm() {
+  const error = $("#connect-error");
+  const button = $("#connect-btn");
+  const host = $("#connect-host").value.trim() || "127.0.0.1";
+  let port = $("#connect-port").value.trim() || "8791";
+  port = port.replace(/\D/g, "") || "8791";
+  const base = normalizeBase(`http://${host}:${port}`);
+  button.disabled = true;
+  button.textContent = "连接中…";
+  error.hidden = true;
+  const ok = await healthy(base);
+  button.disabled = false;
+  button.textContent = "连接本地服务";
+  if (!ok) {
+    error.textContent = port === "6006"
+      ? "6006 是 TensorBoard 的端口，网页无法直接读取。请启动 train-kline（默认 8791）后再连接。"
+      : `无法连接 ${base}。请确认本地服务已启动，并检查端口是否正确。`;
+    error.hidden = false;
+    return;
+  }
+  localStorage.setItem(API_KEY, base);
+  const url = new URL(location.href);
+  url.searchParams.set("api", base);
+  history.replaceState(null, "", url);
+  await startApp(base);
 }
 
 function bindControls() {
@@ -221,7 +338,7 @@ function renderRuns() {
 async function refreshRunList() {
   if (!state.runs.length) return;
   try {
-    const payload = await getJSON("/api/runs");
+    const payload = await getJSON(api("/api/runs"));
     const next = payload.runs || [];
     if (next.length === state.runs.length && next[0]?.path === state.runs[0]?.path) return;
     state.runs = next;
@@ -247,7 +364,7 @@ async function selectRun(path) {
   history.replaceState(null, "", url);
 
   try {
-    const meta = await getJSON(`/api/run?path=${encodeURIComponent(path)}`);
+    const meta = await getJSON(api(`/api/run?path=${encodeURIComponent(path)}`));
     applyMeta(meta, true);
     const candidates = [DEFAULT_TAG, ...QUICK_TAGS.map(([tag]) => tag)];
     const existing = new Set(meta.tags.map((item) => item.tag));
@@ -433,7 +550,7 @@ async function loadSeries() {
   if (!state.path || !state.tag) return;
   const token = ++state.token;
   const bucket = state.mode === "line" ? 0 : state.bucket;
-  const url = `/api/series?path=${encodeURIComponent(state.path)}&tag=${encodeURIComponent(state.tag)}&bucket=${bucket}&mode=${state.mode}`;
+  const url = api(`/api/series?path=${encodeURIComponent(state.path)}&tag=${encodeURIComponent(state.tag)}&bucket=${bucket}&mode=${state.mode}`);
   try {
     const data = await getJSON(url);
     if (token !== state.token) return;
@@ -660,7 +777,7 @@ async function refresh() {
   if (!state.path) return;
   try {
     if (state.meta) {
-      const meta = await getJSON(`/api/run?path=${encodeURIComponent(state.path)}`);
+      const meta = await getJSON(api(`/api/run?path=${encodeURIComponent(state.path)}`));
       applyMeta(meta, false);
     }
     await loadSeries();

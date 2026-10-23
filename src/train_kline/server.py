@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import threading
 import time
@@ -21,13 +22,24 @@ ASSETS = {
   "app.js": "text/javascript; charset=utf-8",
   "chart.js": "text/javascript; charset=utf-8",
 }
+DEFAULT_ORIGINS = [
+  "https://locowiki.github.io",
+  "https://locowiki.com",
+  "https://www.locowiki.com",
+  "http://127.0.0.1:*",
+  "http://localhost:*",
+  "http://[::1]:*",
+  "https://127.0.0.1:*",
+  "https://localhost:*",
+]
 GROUP_ORDER = ["Train", "Metrics/twist", "AMP", "Episode_Reward", "Episode_Termination", "Episode_Metrics", "Loss", "Perf", "Curriculum", "Policy"]
 
 
 class Dashboard:
-  def __init__(self, logdirs: list[Path], tensorboard_url: str = "") -> None:
+  def __init__(self, logdirs: list[Path], tensorboard_url: str = "", allow_origins: list[str] | None = None) -> None:
     self.logdirs = [path.resolve() for path in logdirs]
     self.tensorboard_url = tensorboard_url
+    self.allow_origins = list(DEFAULT_ORIGINS) + [item for item in (allow_origins or []) if item not in DEFAULT_ORIGINS]
     self.store = ScalarStore()
     self.lock = threading.Lock()
 
@@ -157,6 +169,22 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
       except Exception as error:
         self._json({"error": f"{type(error).__name__}: {error}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
+    def _cors(self) -> None:
+      origin = self.headers.get("Origin", "")
+      if origin and any(fnmatch.fnmatchcase(origin, pattern) for pattern in dashboard.allow_origins):
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.send_header("Vary", "Origin")
+
+    def do_OPTIONS(self) -> None:
+      self.send_response(HTTPStatus.NO_CONTENT)
+      self._cors()
+      self.send_header("Access-Control-Max-Age", "600")
+      self.send_header("Content-Length", "0")
+      self.end_headers()
+
     def _api(self, path: str, query: dict[str, list[str]]) -> None:
       if path == "/api/runs":
         payload = dashboard.info()
@@ -187,6 +215,7 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
         return
       data = target.read_bytes()
       self.send_response(HTTPStatus.OK)
+      self._cors()
       self.send_header("Content-Type", ASSETS[name])
       self.send_header("Content-Length", str(len(data)))
       self.send_header("Cache-Control", "no-store")
@@ -197,6 +226,7 @@ def make_handler(dashboard: Dashboard) -> type[BaseHTTPRequestHandler]:
     def _json(self, payload: dict, status: HTTPStatus = HTTPStatus.OK) -> None:
       data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
       self.send_response(status)
+      self._cors()
       self.send_header("Content-Type", "application/json; charset=utf-8")
       self.send_header("Content-Length", str(len(data)))
       self.send_header("Cache-Control", "no-store")

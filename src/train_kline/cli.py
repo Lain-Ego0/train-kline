@@ -38,6 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
   parser.add_argument("--tensorboard-port", type=int, default=DEFAULT_PORTS["tensorboard"], help="TensorBoard 端口，默认 6006")
   parser.add_argument("--tensorboard-url", default="", help="复用已有 TensorBoard 地址，仅加入页面入口")
   parser.add_argument("--wait", type=float, default=0.0, metavar="SECONDS", help="尚无日志时最多等待多少秒（默认 0，立即退出）")
+  parser.add_argument("--allow-origin", action="append", metavar="ORIGIN", help="允许跨域读取的站点来源，可重复传入；默认为 LocoWiki 与本地回环")
   parser.add_argument("--version", action="version", version=f"train-kline {__version__}")
   return parser
 
@@ -94,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
   if not tensorboard_url and args.tensorboard:
     tensorboard_url, tensorboard_process, _ = tensorboard.launch(logdirs, args.tensorboard_port, args.host)
 
-  dashboard = Dashboard(logdirs, tensorboard_url=tensorboard_url)
+  dashboard = Dashboard(logdirs, tensorboard_url=tensorboard_url, allow_origins=args.allow_origin)
   host = args.host
   url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{args.port}/?run={quote(runs[0]['path'], safe='')}"
 

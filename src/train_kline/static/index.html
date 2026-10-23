@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="train-kline-agent" content="1" />
   <title>训练行情 · K 线看板</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f0a93b'/%3E%3Ctext x='16' y='23' font-size='20' font-family='monospace' font-weight='700' text-anchor='middle' fill='%230a0f16'%3EK%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/style.css" />
@@ -131,6 +132,31 @@
     <span class="sep">/</span>
     <span class="status-source">数据源 events.out.tfevents · 本地只读</span>
   </footer>
+
+  <div class="connect-overlay" id="connect-overlay" hidden>
+    <div class="connect-card">
+      <div class="connect-head">
+        <div class="brand-mark">K</div>
+        <div>
+          <h1>训练行情</h1>
+          <p>把训练曲线看成 K 线</p>
+        </div>
+      </div>
+      <p class="connect-desc">连接本地 train-kline 服务。只读 tfevents，不影响训练。</p>
+      <div class="connect-form">
+        <label><span>主机</span><input id="connect-host" value="127.0.0.1" spellcheck="false" autocomplete="off" /></label>
+        <label><span>端口</span><input id="connect-port" value="8791" inputmode="numeric" spellcheck="false" autocomplete="off" /></label>
+      </div>
+      <button type="button" class="connect-btn" id="connect-btn">连接本地服务</button>
+      <p class="connect-note">首次连接时浏览器会询问是否允许访问本地网络，请选择「允许」。</p>
+      <p class="connect-error" id="connect-error" hidden></p>
+      <div class="connect-help">
+        <p>本地服务未启动？</p>
+        <pre>python3 train-kline.pyz --logdir ./logs</pre>
+        <p>TensorBoard 的 6006 端口不能被网页直接读取，请连接 train-kline 的 8791。</p>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="/static/app.js"></script>
 </body>

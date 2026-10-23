@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 启动训练行情看板（只读读取 tfevents）
+# 源码目录启动入口
 set -euo pipefail
 cd "$(dirname "$0")"
-exec python3 server.py "$@"
+exec python3 train-kline.py "$@"
