@@ -8,9 +8,14 @@ const $ = (selector) => document.querySelector(selector);
 
 const QUICK_TAGS = [
   ["Train/mean_reward", "总奖励"],
+  ["Train/mean_reward_per_step", "每步奖励"],
+  ["Train/mean_reward_full_episode", "完整回合奖励"],
   ["Train/mean_episode_length", "回合长度"],
-  ["Metrics/twist/error_vel_xy", "线速度误差"],
-  ["Metrics/twist/error_vel_yaw", "偏航误差"],
+  ["Metrics/twist/error_vel_xy", "线速度误差",
+    "Metrics/base_velocity/error_vel_xy", "Episode/Metrics/base_velocity/error_vel_xy"],
+  ["Metrics/twist/error_vel_yaw", "偏航误差",
+    "Metrics/base_velocity/error_vel_yaw", "Episode/Metrics/base_velocity/error_vel_yaw"],
+  ["Episode_Reward/raibert_heuristic", "Raibert 足位", "Episode/Episode_Reward/raibert_heuristic"],
   ["AMP/discriminator_prediction", "判别器"],
   ["Loss/entropy", "策略熵"],
   ["Perf/total_fps", "吞吐 FPS"],
@@ -27,6 +32,9 @@ const state = {
   path: null,
   meta: null,
   tag: null,
+  tagPinned: false,
+  runPinned: false,
+  metaToken: 0,
   mode: "candle",
   bucket: 20,
   bucketAuto: true,
@@ -168,9 +176,10 @@ async function startApp(base) {
     }
     renderRuns();
     const requested = new URLSearchParams(location.search).get("run");
-    const initial = requested || (state.runs[0] && state.runs[0].path);
+    const pinned = state.runs.some((run) => run.path === requested);
+    const initial = pinned ? requested : state.runs[0]?.path;
     if (!initial) throw new Error("没有可用的训练记录");
-    await selectRun(initial);
+    await selectRun(initial, pinned);
   } catch (error) {
     setError(error.message);
     showConnect(error.message);
@@ -336,13 +345,21 @@ function renderRuns() {
 }
 
 async function refreshRunList() {
-  if (!state.runs.length) return;
+  if (!state.path) return;
   try {
     const payload = await getJSON(api("/api/runs"));
     const next = payload.runs || [];
-    if (next.length === state.runs.length && next[0]?.path === state.runs[0]?.path) return;
+    if (next.length === state.runs.length && next.every((run, i) =>
+      run.path === state.runs[i].path && run.modified === state.runs[i].modified && run.live === state.runs[i].live
+    )) return;
     state.runs = next;
     renderRuns();
+    // 多个任务同时写入时保持当前任务，手动选择的历史记录也不自动切走。
+    const selected = next.find((run) => run.path === state.path);
+    if (next.length && (!selected || (!state.runPinned && !selected.live && next[0].live))) {
+      await selectRun(next[0].path, false);
+      return;
+    }
     $("#run-select").value = state.path;
     for (const item of $("#run-list").children) item.classList.toggle("active", item.dataset.path === state.path);
   } catch (error) {
@@ -350,39 +367,43 @@ async function refreshRunList() {
   }
 }
 
-async function selectRun(path) {
+async function selectRun(path, pinned = true) {
   if (!path) return;
+  const token = ++state.metaToken;
+  ++state.token;
   state.path = path;
+  state.runPinned = pinned;
+  state.meta = null;
   state.tag = null;
+  state.tagPinned = false;
   resetHover();
   state.bucketAuto = true;
   state.lastSeries = null;
   for (const item of $("#run-list").children) item.classList.toggle("active", item.dataset.path === path);
   $("#run-select").value = path;
   const url = new URL(location.href);
-  url.searchParams.set("run", path);
+  if (pinned) url.searchParams.set("run", path);
+  else url.searchParams.delete("run");
   history.replaceState(null, "", url);
 
   try {
     const meta = await getJSON(api(`/api/run?path=${encodeURIComponent(path)}`));
-    applyMeta(meta, true);
-    const candidates = [DEFAULT_TAG, ...QUICK_TAGS.map(([tag]) => tag)];
-    const existing = new Set(meta.tags.map((item) => item.tag));
-    state.tag = candidates.find((tag) => existing.has(tag)) || meta.tags[0]?.tag || null;
+    if (token !== state.metaToken) return;
+    applyMeta(meta);
     state.bucket = autoBucket(meta.summary.last_step || 0);
-    renderTagList();
-    renderQuickTags();
     renderBucketTabs();
     await loadSeries();
-    startAutoRefresh();
+    if (token === state.metaToken) startAutoRefresh();
   } catch (error) {
-    setError(error.message);
+    if (token === state.metaToken) setError(error.message);
   }
 }
 
 /* ---------- 元数据 ---------- */
 
-function applyMeta(meta, full = false) {
+function applyMeta(meta) {
+  const signature = JSON.stringify(meta.tags.map((item) => item.tag));
+  const changed = !state.meta || state.tagSignature !== signature;
   state.meta = meta;
   state.live = Boolean(meta.live);
   const badge = $("#live-badge");
@@ -394,12 +415,25 @@ function applyMeta(meta, full = false) {
   $("#status-points").textContent = `${fmtInt(meta.summary.points ?? 0)} 点 · ${meta.tags.length} 指标`;
   $("#status-refresh").textContent = state.refreshSeconds ? `${state.refreshSeconds}s 自动刷新` : "自动刷新已关闭";
 
-  if (full) {
-    const signature = meta.tags.map((item) => item.tag).join("|");
-    if (signature !== state.tagSignature) {
-      state.tagSignature = signature;
-      renderTagList();
+  if (changed) {
+    state.tagSignature = signature;
+    const available = new Set(meta.tags.map((item) => item.tag));
+    // 日志可能先为空，随后只有预热指标，正式奖励还会更晚写入。
+    if (!available.has(state.tag)) {
+      state.tagPinned = false;
+      state.tag = QUICK_TAGS.find(([tag]) => available.has(tag))?.[0] || meta.tags[0]?.tag || null;
+      state.lastSeries = null;
+      if (!state.tag) {
+        ++state.token;
+        chart.setData({ mode: state.mode, candles: [], line: [] });
+        renderRecent(null);
+      }
+    } else if (!state.tagPinned && state.tag.startsWith("Warmup/") && available.has(DEFAULT_TAG)) {
+      state.tag = DEFAULT_TAG;
+      state.lastSeries = null;
+      resetHover();
     }
+    renderTagList();
   } else {
     renderTagValues();
   }
@@ -481,9 +515,10 @@ function renderQuickTags() {
   container.innerHTML = "";
   if (!state.meta) return;
   const byTag = new Map(state.meta.tags.map((tag) => [tag.tag, tag]));
-  for (const [tag, label] of QUICK_TAGS) {
-    const item = byTag.get(tag);
+  for (const [primary, label, ...aliases] of QUICK_TAGS) {
+    const item = byTag.get(primary) || aliases.map((key) => byTag.get(key)).find(Boolean);
     if (!item) continue;
+    const tag = item.tag;
     const chip = document.createElement("button");
     chip.type = "button";
     chip.className = "chip";
@@ -495,6 +530,7 @@ function renderQuickTags() {
 }
 
 function selectTag(tag) {
+  state.tagPinned = true;
   if (tag === state.tag) return;
   state.tag = tag;
   resetHover();
@@ -554,15 +590,17 @@ async function loadSeries() {
   try {
     const data = await getJSON(url);
     if (token !== state.token) return;
+    const firstSeries = !state.lastSeries;
     state.lastSeries = data;
     state.lastSeriesAt = Date.now() / 1000;
     syncTagFromSeries(data);
     chart.setData(data);
+    if (chart.rows.length && firstSeries) chart.resetView();
     renderSeries(data);
     if (chart.hover >= 0) onHover(chart.hover, chart.mouse);
     clearError();
   } catch (error) {
-    setError(error.message);
+    if (token === state.token) setError(error.message);
   }
 }
 
@@ -610,9 +648,9 @@ function renderQuote() {
   const summary = meta.summary;
   const maxIterations = Number(params.max_iterations) || 0;
   const elapsed = summary.last_wall - summary.first_wall;
-  const rate = summary.last_step > 0 && elapsed > 0 ? summary.last_step / elapsed : 0;
-  const iterationSeconds = rate > 0 ? 1 / rate : 0;
-  const remaining = maxIterations > summary.last_step && rate > 0 ? (maxIterations - summary.last_step) / rate : 0;
+  const span = summary.last_step - summary.first_step;
+  const iterationSeconds = summary.mean_iteration_seconds ?? (span > 0 ? elapsed / span : 0);
+  const remaining = Math.max(0, maxIterations - summary.last_step) * iterationSeconds;
   const domain = data ? data.domain : [0, 0];
 
   const stats = [
@@ -621,7 +659,7 @@ function renderQuote() {
     ["并行环境", params.num_envs ? fmtInt(params.num_envs) : "--"],
     ["轮均耗时", iterationSeconds ? `${iterationSeconds.toFixed(2)}s` : "--"],
     ["预计剩余", remaining ? fmtDuration(remaining) : "--"],
-    ["已运行", elapsed ? fmtDuration(elapsed) : "--"],
+    ["日志跨度", elapsed ? fmtDuration(elapsed) : "--"],
     ["全段最高", data ? fmt(domain[1]) : "--"],
     ["全段最低", data ? fmt(domain[0]) : "--"],
   ];
@@ -774,16 +812,15 @@ function startAutoRefresh() {
 }
 
 async function refresh() {
-  if (!state.path) return;
+  if (!state.path || !state.meta) return;
+  const token = ++state.metaToken;
   try {
-    if (state.meta) {
-      const meta = await getJSON(api(`/api/run?path=${encodeURIComponent(state.path)}`));
-      applyMeta(meta, false);
-    }
+    const meta = await getJSON(api(`/api/run?path=${encodeURIComponent(state.path)}`));
+    if (token !== state.metaToken) return;
+    applyMeta(meta);
     await loadSeries();
-    clearError();
   } catch (error) {
-    setError(error.message);
+    if (token === state.metaToken) setError(error.message);
   }
 }
 
