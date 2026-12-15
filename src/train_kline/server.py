@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import math
 import threading
 import time
 from http import HTTPStatus
@@ -98,6 +99,7 @@ class Dashboard:
         "last_step": last,
         "first_wall": first_wall,
         "last_wall": last_wall,
+        "mean_iteration_seconds": _mean_iteration_seconds(series),
         "tag_count": len(tags),
         "points": sum(len(points) for points in series.values()),
         "files": len(event_files),
@@ -123,6 +125,25 @@ class Dashboard:
       "tensorboard_url": self.tensorboard_url,
       "time": time.time(),
     }
+
+
+def _mean_iteration_seconds(series: dict) -> float | None:
+  """按同一轮的采样和学习耗时计算均值，排除续训间隔及未写完的轮次。"""
+  # 不同版本的采样标签可能同时出现。续训重复写入同一步时取最新值。
+  collection = {}
+  for tag in ("Perf/collection time", "Perf/collection_time"):
+    for step, wall, value in series.get(tag, ()):
+      if step not in collection or wall >= collection[step][0]:
+        collection[step] = (wall, value)
+  # ScalarStore 已按 (step, wall_time) 排序。
+  learning = {step: value for step, _, value in series.get("Perf/learning_time", ())}
+  durations = []
+  for step in collection.keys() & learning.keys():
+    sample, learn = collection[step][1], learning[step]
+    duration = sample + learn
+    if sample >= 0 and learn >= 0 and duration > 0 and math.isfinite(duration):
+      durations.append(duration)
+  return math.fsum(durations) / len(durations) if durations else None
 
 
 def _group(tag: str) -> str:

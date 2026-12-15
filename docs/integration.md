@@ -31,6 +31,31 @@ train-kline --logdir logs/rsl_rl
 
 会自动读取 `num_envs`、`max_iterations`、`save_interval`，用于进度条和 ETA。
 
+#### 续训时看哪些奖励
+
+如果各并行环境的首个回合从随机进度开始，刚恢复训练时，最先结束的回合往往只积累了很少几步奖励。可以在训练端额外写入下面两个标量，面板读到后会自动显示快捷入口。
+
+| 快捷入口 | TensorBoard 标签 | 建议统计口径 |
+|---|---|---|
+| 每步奖励 | `Train/mean_reward_per_step` | 本轮所有环境、所有控制步的奖励均值，包含尚未结束的回合 |
+| 完整回合奖励 | `Train/mean_reward_full_episode` | 最近一组从真实起点开始的回合总奖励的均值。只跳过各环境从中途开始的首个回合，保留正常的提前终止 |
+
+以下示例在每轮结束时写入标量。`rewards` 是本轮采集的原始奖励张量，`returns` 是训练端按上述规则维护的 `deque(maxlen=100)`，跨轮保留。
+
+```python
+writer.add_scalar("Train/mean_reward_per_step", rewards.mean().item(), step)
+if len(returns) == returns.maxlen:
+    writer.add_scalar("Train/mean_reward_full_episode", sum(returns) / len(returns), step)
+```
+
+面板不会用总奖励和回合长度反推这两个指标。预热结束后，默认选中的预热指标会切换到总奖励。手动选择的指标会保留。
+
+#### 轮均耗时与预计剩余时间
+
+当日志中有 `Perf/collection_time`（或 `Perf/collection time`）和 `Perf/learning_time` 时，面板将同一步的采样和学习耗时相加后取平均，单位为秒。续训重复写入同一个 step 时保留对应标签的最新值。这样估计剩余训练时间时不会把停训和评测间隔算入每轮耗时，也不会预估未来的评测时间。
+
+没有可配对的计时时，面板用日志时间跨度除以首尾 step 之差估计。只有一个 step 时暂不估计。
+
 ### Stable-Baselines3
 
 ```python
